@@ -253,7 +253,9 @@ const (
 // The headers of every answer, errors included. Strict-Transport-Security
 // without includeSubDomains: that would bind every other host of the domain.
 // The Content-Security-Policy restricts only framing, plugins and <base>; a
-// policy for scripts and styles needs changes to index.html first.
+// policy for scripts and styles needs changes to index.html first. A
+// connect-src (or default-src) added here must allow https://stats.adz.pm,
+// where the page counts its use (web/src/lib/usage.ts).
 var securityHeaders = [][2]string{
 	{"Strict-Transport-Security", "max-age=31536000"},
 	{"X-Content-Type-Options", "nosniff"},

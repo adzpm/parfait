@@ -31,7 +31,7 @@ yours to keep.
 </p>
 
 Try it at **https://parfait.adz.pm/**: it runs in your browser, with
-no server and no sign-in.
+no server and no sign-in, and [counts its use anonymously](#usage-counting).
 
 ```sh
 # Open https://parfait.adz.pm/, press Export Go (⌘E), then Download .zip
@@ -104,6 +104,38 @@ browser there stays in that browser's storage for the old address. While the
 old address still serves its last version, open it, press **Save** to get a
 `.parfait.json` file, and open that file at https://parfait.adz.pm/. Once the
 old address is turned off, designs left only there can no longer be reached.
+
+## Usage counting
+
+The published site at https://parfait.adz.pm/ counts its use anonymously, so
+its author can see whether it is used and for what. The counts go to the
+author's own [Umami](https://umami.is) server at `stats.adz.pm`, and to no
+one else. The code is `web/src/lib/usage.ts`.
+
+- **What is counted**: a page view when the editor is ready, and, at most
+  once per page load, each of: Play started, the Go code shown, a file of it
+  copied, the .zip downloaded, a new project, a design opened, a design
+  saved. A block added is counted with its kind (such as `textinput`), for
+  the first three kinds of a page load; a binding added, once as a key and
+  once as an event binding. When the page is hidden or closed, the time it
+  was in the foreground since the last such report, to ten seconds: three
+  reports a page load at most, the last kept for the close. With each: the
+  screen size, the browser's language, and the site you came from (its
+  address without the path).
+- **What Umami derives and stores**: from your IP address, the country,
+  region and city; from your browser's user agent, the browser, operating
+  system and device type. The address and the user agent themselves are not
+  stored. Umami tells visitors apart by a hash of the address, the browser
+  and a salt that changes every month (Umami's default, which the server
+  keeps).
+- **What is not sent**: anything you type, draw, open or make in parfait,
+  file names, the address's query or fragment, error messages. No cookie, and
+  no identifier is stored in your browser.
+- **Turning it off**: nothing is sent when your browser asks sites not to
+  track you (Do Not Track or Global Privacy Control), or after you run
+  `localStorage.setItem('umami.disabled', '1')` in the browser's console on
+  the site. A local run, a fork or any other host never sends anything, and
+  neither does an automated browser.
 
 ## Roadmap
 

@@ -3,6 +3,7 @@
   import type { Export } from '../lib/types';
   import { CoreError } from '../lib/core';
   import { download } from '../lib/files';
+  import { usage } from '../lib/usage';
   import { zip } from '../lib/zip';
   import { highlightGo } from '../lib/highlight';
 
@@ -37,6 +38,7 @@
     try {
       await navigator.clipboard.writeText(file.content);
       copied = true;
+      usage.track('export-copy');
       setTimeout(() => (copied = false), 1400);
     } catch {
       editor.say('The browser did not allow copying: select the code instead', 'error');
@@ -48,6 +50,7 @@
     const entries = generated.ok.files.map((f) => ({ path: `${archive}/${f.path}`, content: f.content }));
     download(`${archive}.zip`, zip(entries) as Uint8Array<ArrayBuffer>, 'application/zip');
     editor.say(`Downloaded ${archive}.zip: unzip it and run go run . inside`);
+    usage.track('export-download');
   }
 </script>
 
