@@ -39,13 +39,33 @@ export interface UsageEvents {
 }
 
 /**
- * The page view and events one page load sends at most, and the leave
- * events, each with a budget of its own: 16 requests in all, where Umami
- * answers 429 past about 20 in a burst. The last leave is kept for the page
- * going away (pagehide), so the end of a visit is always reported.
+ * How many of each event one page load sends: each name once, except
+ * block-add (its first three kinds) and binding-add (each of its two types).
+ * So every name has room of its own, and no burst of one can push out the
+ * others.
  */
-export const MAX_EVENTS = 12;
-export const MAX_LEAVES = 4;
+export const TIMES: Record<keyof UsageEvents, number> = {
+  play: 1,
+  'export-open': 1,
+  'export-copy': 1,
+  'export-download': 1,
+  'block-add': 3,
+  'binding-add': 2,
+  'design-new': 1,
+  'design-open': 1,
+  'design-save': 1,
+};
+
+/**
+ * The page view and events one page load sends at most, and the leave
+ * events, on a budget of their own: 16 requests in all. The proxy in front
+ * of the service (traefik) answers 429 past bursts of 20 requests per
+ * address, and 413 to a body over 16 KiB; a body here is about 250 bytes.
+ * The last leave is kept for the page going away (pagehide), so the end of
+ * a visit is always reported.
+ */
+export const MAX_EVENTS = 1 + Object.values(TIMES).reduce((a, b) => a + b, 0);
+export const MAX_LEAVES = 3;
 export const MAX_REQUESTS = MAX_EVENTS + MAX_LEAVES;
 
 /** What the counter reads from the page, and how it sends; a test gives its own. */
@@ -80,6 +100,7 @@ export class Usage {
   private events = 0;
   private leaves = 0;
   private readonly seen = new Set<string>();
+  private readonly times = new Map<string, number>();
   private cache = '';
   /** Milliseconds in the foreground, and since when it is (null: hidden). */
   private foreground = 0;
@@ -103,14 +124,16 @@ export class Usage {
     this.send(undefined, undefined);
   }
 
-  /** Counts something a person did, once a page load for each name and detail. */
+  /** Counts something a person did: once a page load for each name and detail, up to TIMES for the name. */
   track<K extends keyof UsageEvents>(name: K, ...data: UsageEvents[K] extends undefined ? [] : [UsageEvents[K]]): void {
     if (!this.started) return;
     const d = data[0] as Data | undefined;
     if (d && 'kind' in d && !KIND.test(String(d.kind))) return;
     const key = name + (d ? ' ' + JSON.stringify(d) : '');
-    if (this.seen.has(key) || this.events >= MAX_EVENTS) return;
+    const times = this.times.get(name) ?? 0;
+    if (this.seen.has(key) || times >= (TIMES[name] ?? 0)) return;
     this.seen.add(key);
+    this.times.set(name, times + 1);
     this.send(name, d);
   }
 

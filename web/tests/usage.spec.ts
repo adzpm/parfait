@@ -40,6 +40,16 @@ async function use(page: Page) {
   await file;
 }
 
+/**
+ * Playwright's browser says it is automated, which the counter respects on
+ * its own: this hides it, so a test sees the other gates at work.
+ */
+async function asPerson(page: Page) {
+  await page.addInitScript(() => {
+    Object.defineProperty(Navigator.prototype, 'webdriver', { configurable: true, get: () => false });
+  });
+}
+
 /** The page as hidden (another tab, the window closed). */
 async function hide(page: Page) {
   await page.evaluate(() => {
@@ -49,10 +59,15 @@ async function hide(page: Page) {
 }
 
 test('off the published host, the page sends nothing to the counting service', async ({ page }) => {
+  // As a person's browser: only the host keeps it silent.
+  await asPerson(page);
   const seen = watch(page);
+  await page.route(STATS + '**', (route) => route.abort());
   await openEditor(page);
+  expect(await page.evaluate(() => navigator.webdriver)).toBe(false);
   await use(page);
   await hide(page);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   await page.waitForTimeout(500);
   expect(seen.map((r) => r.url())).toEqual([]);
 });
@@ -72,9 +87,8 @@ async function published(page: Page, baseURL: string) {
     got.push({ name: (body.payload.name as string) ?? 'pageview', data: body.payload.data, cache: r.headers()['x-umami-cache'], payload: body.payload });
     await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, json: { cache: 'cache-token' } });
   });
-  // Playwright's browser says it is automated, which the counter respects.
+  await asPerson(page);
   await page.addInitScript(() => {
-    Object.defineProperty(Navigator.prototype, 'webdriver', { configurable: true, get: () => false });
     if (sessionStorage.getItem('parfait-test-init')) return;
     sessionStorage.setItem('parfait-test-init', '1');
     localStorage.clear();

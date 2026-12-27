@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_EVENTS, MAX_LEAVES, MAX_REQUESTS, originOf, Usage, type UsageEnv, type UsageEvents } from './usage';
+import { MAX_LEAVES, MAX_REQUESTS, originOf, Usage, type UsageEnv, type UsageEvents } from './usage';
 
 interface Sent {
   url: string;
@@ -190,12 +190,12 @@ describe('usage counting', () => {
       p.hide();
       p.show();
     }
-    expect(leaves(p)).toEqual([10, 10, 10]);
+    expect(leaves(p)).toEqual([10, 10]);
     p.wait(3_600_000);
     p.hide(); // past the budget for hides: the time waits
     expect(leaves(p)).toHaveLength(MAX_LEAVES - 1);
     p.pagehide();
-    expect(leaves(p)).toEqual([10, 10, 10, 3620]);
+    expect(leaves(p)).toEqual([10, 10, 3630]);
   });
 
   it('leaves and actions do not starve each other', () => {
@@ -207,7 +207,9 @@ describe('usage counting', () => {
       p.show();
     }
     for (const kind of KINDS) p.usage.track('block-add', { kind });
-    expect(p.sent.filter((s) => s.body.payload.name !== 'leave')).toHaveLength(MAX_EVENTS);
+    for (const [name, ...data] of EVERY) (p.usage.track as (n: string, ...d: unknown[]) => void)(name, ...data);
+    const names = new Set(p.sent.map((s) => s.body.payload.name));
+    for (const [name] of EVERY) expect(names.has(name), name).toBe(true);
     p.pagehide();
     expect(leaves(p)).toHaveLength(MAX_LEAVES);
     expect(leaves(p).reduce((a, b) => a + b, 0)).toBe(300);
@@ -274,18 +276,36 @@ describe('usage counting', () => {
     expect(p.sent).toHaveLength(1);
   });
 
-  it('caps what one page load sends', () => {
+  it('caps what one page load sends: a burst of block kinds never pushes out the other events', () => {
     const p = page();
     p.usage.start();
     for (const kind of KINDS) p.usage.track('block-add', { kind });
     for (const [name, ...data] of EVERY) (p.usage.track as (n: string, ...d: unknown[]) => void)(name, ...data);
-    expect(p.sent).toHaveLength(MAX_EVENTS);
+    p.usage.track('binding-add', { type: 'key' });
+    p.usage.track('binding-add', { type: 'key' });
+    const names = p.sent.map((s) => s.body.payload.name ?? 'pageview');
+    expect(names).toEqual([
+      'pageview',
+      'block-add',
+      'block-add',
+      'block-add',
+      'play',
+      'export-open',
+      'export-copy',
+      'export-download',
+      'design-new',
+      'design-open',
+      'design-save',
+      'binding-add',
+      'binding-add',
+    ]);
+    expect(p.sent.slice(1, 4).map((s) => s.body.payload.data)).toEqual([{ kind: 'container' }, { kind: 'text' }, { kind: 'spacer' }]);
     for (let i = 0; i < 20; i++) {
       p.wait(10_000);
       p.hide();
       p.show();
     }
-    expect(p.sent).toHaveLength(MAX_EVENTS + MAX_LEAVES - 1);
+    expect(p.sent).toHaveLength(names.length + MAX_LEAVES - 1);
     p.pagehide();
     p.pagehide();
     expect(p.sent).toHaveLength(MAX_REQUESTS);
