@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MAX_EVENTS, MAX_REQUESTS, originOf, Usage, USAGE, type UsageEnv, type UsageEvents } from './usage';
+import { MAX_EVENTS, MAX_LEAVES, MAX_REQUESTS, originOf, Usage, type UsageEnv, type UsageEvents } from './usage';
 
 interface Sent {
   url: string;
@@ -55,9 +55,10 @@ function page(over: Partial<UsageEnv> = {}, answer: (n: number) => Promise<Respo
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
 
-// The payload's keys and the shape of each value: nothing else may go out.
+// The payload's keys and the shape of each value, written out here and not
+// taken from the module: nothing else may go out.
 const PAYLOAD: Record<string, (v: unknown) => boolean> = {
-  website: (v) => v === USAGE.website,
+  website: (v) => v === '9d095a0f-47f6-47a7-9369-ae361b41b95e',
   hostname: (v) => v === 'parfait.adz.pm',
   url: (v) => v === '/',
   title: (v) => v === 'parfait',
@@ -151,18 +152,65 @@ describe('usage counting', () => {
     expect(p.sent[1].init.headers).toMatchObject({ 'x-umami-cache': 'token-1', 'Content-Type': 'application/json' });
   });
 
-  it('counts only foreground time, and once a hide', async () => {
+  const leaves = (p: ReturnType<typeof page>) => p.sent.filter((s) => s.body.payload.name === 'leave').map((s) => (s.body.payload.data as { seconds: number }).seconds);
+
+  it('reports only foreground time, each leave the time since the previous one', () => {
     const p = page();
     p.usage.start();
     p.wait(12_000);
     p.hide();
-    p.pagehide(); // already hidden: nothing more
+    p.pagehide(); // already reported: nothing more
     p.wait(600_000); // in the background: not counted
     p.show();
     p.wait(26_000);
     p.pagehide(); // leaves without a visibilitychange
-    const leaves = p.sent.filter((s) => s.body.payload.name === 'leave').map((s) => s.body.payload.data);
-    expect(leaves).toEqual([{ seconds: 10 }, { seconds: 40 }]);
+    expect(leaves(p)).toEqual([10, 30]);
+  });
+
+  it('adds up, over many short stretches, to the foreground time of the page load', () => {
+    const p = page();
+    p.usage.start();
+    for (let i = 0; i < 9; i++) {
+      p.wait(4_000); // 36 s in the foreground, in stretches shorter than the rounding
+      p.hide();
+      p.wait(60_000);
+      p.show();
+    }
+    p.wait(4_000);
+    p.pagehide();
+    expect(leaves(p)).toHaveLength(MAX_LEAVES);
+    expect(leaves(p).reduce((a, b) => a + b, 0)).toBe(40);
+  });
+
+  it('keeps the last leave for the page going away: an hour after the tab switches is still reported', () => {
+    const p = page();
+    p.usage.start();
+    for (let i = 0; i < 5; i++) {
+      p.wait(10_000);
+      p.hide();
+      p.show();
+    }
+    expect(leaves(p)).toEqual([10, 10, 10]);
+    p.wait(3_600_000);
+    p.hide(); // past the budget for hides: the time waits
+    expect(leaves(p)).toHaveLength(MAX_LEAVES - 1);
+    p.pagehide();
+    expect(leaves(p)).toEqual([10, 10, 10, 3620]);
+  });
+
+  it('leaves and actions do not starve each other', () => {
+    const p = page();
+    p.usage.start();
+    for (let i = 0; i < 30; i++) {
+      p.wait(10_000);
+      p.hide();
+      p.show();
+    }
+    for (const kind of KINDS) p.usage.track('block-add', { kind });
+    expect(p.sent.filter((s) => s.body.payload.name !== 'leave')).toHaveLength(MAX_EVENTS);
+    p.pagehide();
+    expect(leaves(p)).toHaveLength(MAX_LEAVES);
+    expect(leaves(p).reduce((a, b) => a + b, 0)).toBe(300);
   });
 
   it('sends nothing and makes no request off the published host', () => {
@@ -237,8 +285,11 @@ describe('usage counting', () => {
       p.hide();
       p.show();
     }
+    expect(p.sent).toHaveLength(MAX_EVENTS + MAX_LEAVES - 1);
+    p.pagehide();
+    p.pagehide();
     expect(p.sent).toHaveLength(MAX_REQUESTS);
-    expect(MAX_REQUESTS).toBeLessThan(20);
+    expect(MAX_REQUESTS).toBe(16);
   });
 
   it('refuses a detail outside its vocabulary', () => {

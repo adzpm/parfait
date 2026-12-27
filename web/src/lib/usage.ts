@@ -1,8 +1,8 @@
 // Anonymous usage counting for the published site, described in the README
 // ("Usage counting"). The owner's own Umami server gets a page view when the
 // editor is ready, one event for each kind of thing done in it (once a page
-// load), and one when the page is hidden, with the time it was in the
-// foreground. Nothing a person typed, drew, loaded or made is sent, and no
+// load), and a leave event when the page is hidden, with the time it was in
+// the foreground since the previous one. Nothing a person typed, drew, loaded or made is sent, and no
 // identifier is stored in the browser: Umami tells visitors apart on its
 // side. On any other host, when the browser asks not to be tracked, or with
 // localStorage['umami.disabled'] set, nothing is sent and no request is made.
@@ -38,10 +38,15 @@ export interface UsageEvents {
   'design-save': undefined;
 }
 
-/** Requests one page load sends at most: Umami answers 429 past about 20 in a burst. */
-export const MAX_REQUESTS = 16;
-/** Of those, the page view and events: the rest is kept for the page being hidden. */
+/**
+ * The page view and events one page load sends at most, and the leave
+ * events, each with a budget of its own: 16 requests in all, where Umami
+ * answers 429 past about 20 in a burst. The last leave is kept for the page
+ * going away (pagehide), so the end of a visit is always reported.
+ */
 export const MAX_EVENTS = 12;
+export const MAX_LEAVES = 4;
+export const MAX_REQUESTS = MAX_EVENTS + MAX_LEAVES;
 
 /** What the counter reads from the page, and how it sends; a test gives its own. */
 export interface UsageEnv {
@@ -72,13 +77,16 @@ const LANGUAGE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}$/;
 export class Usage {
   private readonly env: UsageEnv | null;
   private started = false;
-  private sent = 0;
   private events = 0;
+  private leaves = 0;
   private readonly seen = new Set<string>();
   private cache = '';
   /** Milliseconds in the foreground, and since when it is (null: hidden). */
   private foreground = 0;
   private visibleSince: number | null = null;
+  /** Seconds of foreground already reported, and whether some are not. */
+  private reported = 0;
+  private pending = false;
 
   constructor(env: UsageEnv | null) {
     this.env = env && env.protocol === 'https:' && env.hostname === USAGE.host ? env : null;
@@ -91,8 +99,7 @@ export class Usage {
     this.started = true;
     if (!env.hidden()) this.visibleSince = env.now();
     env.on('visibilitychange', () => (env.hidden() ? this.hide() : this.show()));
-    // Some browsers leave without a visibilitychange.
-    env.on('pagehide', () => this.hide());
+    env.on('pagehide', () => this.leave());
     this.send(undefined, undefined);
   }
 
@@ -111,12 +118,41 @@ export class Usage {
     if (this.visibleSince === null) this.visibleSince = this.env!.now();
   }
 
-  /** The page was hidden: the foreground time so far, to ten seconds. */
-  private hide() {
+  /** Ends a stretch in the foreground: its time waits to be reported. */
+  private background() {
     if (this.visibleSince === null) return;
     this.foreground += Math.max(0, this.env!.now() - this.visibleSince);
     this.visibleSince = null;
-    const seconds = Math.min(86_400, Math.round(this.foreground / 10_000) * 10);
+    this.pending = true;
+  }
+
+  /**
+   * The page was hidden (another tab, another window): reported while the
+   * leave budget has more than the one kept for pagehide; past that, the
+   * time waits for pagehide.
+   */
+  private hide() {
+    this.background();
+    if (this.pending && this.leaves < MAX_LEAVES - 1) this.report();
+  }
+
+  /** The page goes away: what was not reported yet goes out, in the last slot if need be. */
+  private leave() {
+    this.background();
+    if (this.pending) this.report();
+  }
+
+  /**
+   * One leave event: the foreground time since the previous one, in tens of
+   * seconds. Rounded on the total, so the reports of a page load add up to
+   * its foreground time.
+   */
+  private report() {
+    if (this.leaves >= MAX_LEAVES) return;
+    const total = Math.min(86_400, Math.round(this.foreground / 10_000) * 10);
+    const seconds = Math.max(0, total - this.reported);
+    this.reported += seconds;
+    this.pending = false;
     this.send('leave', { seconds });
   }
 
@@ -134,12 +170,14 @@ export class Usage {
 
   private send(name: string | undefined, data: Data | undefined) {
     const env = this.env;
-    if (!env || this.sent >= MAX_REQUESTS || !this.allowed()) return;
-    if (name !== 'leave') {
+    if (!env || !this.allowed()) return;
+    if (name === 'leave') {
+      if (this.leaves >= MAX_LEAVES) return;
+      this.leaves++;
+    } else {
       if (this.events >= MAX_EVENTS) return;
       this.events++;
     }
-    this.sent++;
     try {
       const payload: Record<string, unknown> = {
         website: USAGE.website,

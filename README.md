@@ -116,14 +116,18 @@ one else. The code is `web/src/lib/usage.ts`.
   page load each of: Play started, the Go code shown, a file of it copied,
   the .zip downloaded, a new project, a design opened, a design saved, a
   block added (with its kind, such as `textinput`), a binding added (key or
-  event). When the page is hidden, the time it was in the foreground, to ten
-  seconds. With each: the screen size, the browser's language, and the site
-  you came from (its address without the path).
-- **What is not**: anything you type, draw, open or make in parfait, file
-  names, the address's query or fragment, error messages. No cookie, and no
-  identifier is stored in your browser; Umami tells visitors apart on its
-  server by a hash of the address, browser and a salt that changes every
-  month.
+  event). When the page is hidden or closed, the time it was in the
+  foreground since the last such report, to ten seconds. With each: the
+  screen size, the browser's language, and the site you came from (its
+  address without the path).
+- **What Umami derives and stores**: from your IP address, the country,
+  region and city; from your browser's user agent, the browser, operating
+  system and device type. The address and the user agent themselves are not
+  stored. Umami tells visitors apart by a hash of the address, the browser
+  and a salt that changes every month.
+- **What is not sent**: anything you type, draw, open or make in parfait,
+  file names, the address's query or fragment, error messages. No cookie, and
+  no identifier is stored in your browser.
 - **Turning it off**: nothing is sent when your browser asks sites not to
   track you (Do Not Track or Global Privacy Control), or after you run
   `localStorage.setItem('umami.disabled', '1')` in the browser's console on
