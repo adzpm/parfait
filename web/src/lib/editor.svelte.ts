@@ -6,6 +6,7 @@ import { AssetError, Core, CoreError, Glamour } from './core';
 import * as D from './doc';
 import launch from './launch.json';
 import { download, MOD as MOD_KEY } from './files';
+import { usage } from './usage';
 import type {
   Action,
   Binding,
@@ -494,6 +495,7 @@ export class Editor {
       const frame = this.core.playStart(this.doc, t.id, this.size.w, this.size.h, this.externalOf(this.drawnExternal));
       this.play = { session: frame.session, frame };
       this.playAt = performance.now();
+      usage.track('play');
       if (this.stopsOn(frame)) return;
       this.fillPlay(frame);
       this.wakeAt(frame.next);
@@ -933,12 +935,14 @@ export class Editor {
     this.settleTyping();
     download(this.fileName(), this.serialize(), 'application/json');
     this.say('Saved ' + this.fileName());
+    usage.track('design-save');
   }
 
   /** Shows or hides the Go code. */
   toggleExport() {
     this.settleTyping();
     this.exportOpen = !this.exportOpen;
+    if (this.exportOpen) usage.track('export-open');
   }
 
   // ----- navigation -----
@@ -1167,7 +1171,10 @@ export class Editor {
       }
       D.insertNode(doc, at.parentId, at.index, node);
     });
-    if (node) this.select(node.id);
+    if (node) {
+      this.select(node.id);
+      usage.track('block-add', { kind: node.kind });
+    }
   }
 
   move(id: string, at: { parentId: string; index: number }) {
@@ -1483,7 +1490,10 @@ export class Editor {
         s.keys.push(b);
       }
     }, undefined, 'The new binding');
-    if (id) this.openBinding = id;
+    if (id) {
+      this.openBinding = id;
+      usage.track('binding-add', { type: 'key' });
+    }
   }
 
   /**
@@ -1525,7 +1535,10 @@ export class Editor {
       undefined,
       'The new event binding',
     );
-    if (id) this.openBinding = id;
+    if (id) {
+      this.openBinding = id;
+      usage.track('binding-add', { type: 'event' });
+    }
   }
 
   /**
@@ -1728,6 +1741,7 @@ export class Editor {
     if (!this.edit((doc) => D.replaceDocument(doc, D.starterDocument()), undefined, 'The new project')) return;
     this.show({ type: 'screen', id: this.doc.screens[0].id });
     this.say('New project. Undo brings the previous one back');
+    usage.track('design-new');
   }
 
   /**
@@ -1747,6 +1761,7 @@ export class Editor {
     }
     if (!this.edit((d) => D.replaceDocument(d, doc), undefined, `Opening ${fileName}`)) return;
     this.recovery = null;
+    usage.track('design-open');
     this.show({ type: 'screen', id: doc.screens[0].id });
     this.say(version && version < doc.version ? `Opened ${fileName}. ${migrationNote(version, D.hasBackgrounds(doc), D.hasKind(doc, 'progress'), D.hasKind(doc, 'itemlist'))} The file is unchanged.` : `Opened ${fileName}`);
   }

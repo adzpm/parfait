@@ -4,6 +4,7 @@
   import { Editor } from './lib/editor.svelte';
   import { pickFile } from './lib/files';
   import { refusals } from './lib/numbers';
+  import { usage } from './lib/usage';
   import Sidebar from './components/Sidebar.svelte';
   import Workspace from './components/Workspace.svelte';
   import Inspector from './components/Inspector.svelte';
@@ -30,6 +31,7 @@
       editor = new Editor(core);
       const e = editor;
       refusals.say = (text) => e.refuse(text);
+      usage.start();
     } catch (e) {
       // Only parfait's own messages are shown: any other error (a script of
       // the page that failed) is said in plain words.

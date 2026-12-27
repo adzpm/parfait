@@ -12,10 +12,15 @@ import { expect, test } from '@playwright/test';
 test('the published editor loads, renders, exports and plays', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', (e) => errors.push(e.message));
+  // A test is not a visitor: the usage counter stays silent (it already is
+  // in an automated browser), and nothing may reach its service anyway.
+  await page.route('https://stats.adz.pm/**', (route) => route.abort());
   await page.addInitScript(() => {
-    if (sessionStorage.getItem('parfait-smoke')) return;
-    sessionStorage.setItem('parfait-smoke', '1');
-    localStorage.clear();
+    if (!sessionStorage.getItem('parfait-smoke')) {
+      sessionStorage.setItem('parfait-smoke', '1');
+      localStorage.clear();
+    }
+    localStorage.setItem('umami.disabled', '1');
   });
   const sha = process.env.SMOKE_SHA ?? '';
   await expect

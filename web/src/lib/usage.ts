@@ -1,0 +1,211 @@
+// Anonymous usage counting for the published site, described in the README
+// ("Usage counting"). The owner's own Umami server gets a page view when the
+// editor is ready, one event for each kind of thing done in it (once a page
+// load), and one when the page is hidden, with the time it was in the
+// foreground. Nothing a person typed, drew, loaded or made is sent, and no
+// identifier is stored in the browser: Umami tells visitors apart on its
+// side. On any other host, when the browser asks not to be tracked, or with
+// localStorage['umami.disabled'] set, nothing is sent and no request is made.
+
+/** The counting service, and the one host that sends to it. */
+export const USAGE = {
+  endpoint: 'https://stats.adz.pm/api/send',
+  website: '9d095a0f-47f6-47a7-9369-ae361b41b95e',
+  host: 'parfait.adz.pm',
+  /** The title sent: a fixed one, never the page's, which could change. */
+  title: 'parfait',
+} as const;
+
+/** The events, each with its detail (a small fixed vocabulary) or none. */
+export interface UsageEvents {
+  /** Play started on a screen. */
+  play: undefined;
+  /** The Go code was shown. */
+  'export-open': undefined;
+  /** A file of the Go code was copied. */
+  'export-copy': undefined;
+  /** The Go project was downloaded as a .zip. */
+  'export-download': undefined;
+  /** A block was added: its kind, a name of the core's registry (text, textinput, …). */
+  'block-add': { kind: string };
+  /** A key binding or an event binding was added. */
+  'binding-add': { type: 'key' | 'event' };
+  /** New project. */
+  'design-new': undefined;
+  /** A design file was opened. */
+  'design-open': undefined;
+  /** The design was saved to a file. */
+  'design-save': undefined;
+}
+
+/** Requests one page load sends at most: Umami answers 429 past about 20 in a burst. */
+export const MAX_REQUESTS = 16;
+/** Of those, the page view and events: the rest is kept for the page being hidden. */
+export const MAX_EVENTS = 12;
+
+/** What the counter reads from the page, and how it sends; a test gives its own. */
+export interface UsageEnv {
+  protocol: string;
+  hostname: string;
+  /** navigator.doNotTrack and window.doNotTrack (older browsers). */
+  doNotTrack: unknown[];
+  globalPrivacyControl: unknown;
+  /** An automated browser (navigator.webdriver): a test, not a person. */
+  webdriver: unknown;
+  /** localStorage['umami.disabled'], read before each request. */
+  disabled(): string | null;
+  language: string;
+  screen: { width: number; height: number };
+  referrer: string;
+  hidden(): boolean;
+  on(event: 'visibilitychange' | 'pagehide', fn: () => void): void;
+  fetch(url: string, init: RequestInit): Promise<Response>;
+  now(): number;
+}
+
+type Data = Record<string, string | number>;
+
+/** A detail of block-add: a kind name of the core's registry. */
+const KIND = /^[a-z]{1,24}$/;
+const LANGUAGE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{1,8}){0,3}$/;
+
+export class Usage {
+  private readonly env: UsageEnv | null;
+  private started = false;
+  private sent = 0;
+  private events = 0;
+  private readonly seen = new Set<string>();
+  private cache = '';
+  /** Milliseconds in the foreground, and since when it is (null: hidden). */
+  private foreground = 0;
+  private visibleSince: number | null = null;
+
+  constructor(env: UsageEnv | null) {
+    this.env = env && env.protocol === 'https:' && env.hostname === USAGE.host ? env : null;
+  }
+
+  /** The page view, once the editor is ready. */
+  start(): void {
+    const env = this.env;
+    if (!env || this.started || !this.allowed()) return;
+    this.started = true;
+    if (!env.hidden()) this.visibleSince = env.now();
+    env.on('visibilitychange', () => (env.hidden() ? this.hide() : this.show()));
+    // Some browsers leave without a visibilitychange.
+    env.on('pagehide', () => this.hide());
+    this.send(undefined, undefined);
+  }
+
+  /** Counts something a person did, once a page load for each name and detail. */
+  track<K extends keyof UsageEvents>(name: K, ...data: UsageEvents[K] extends undefined ? [] : [UsageEvents[K]]): void {
+    if (!this.started) return;
+    const d = data[0] as Data | undefined;
+    if (d && 'kind' in d && !KIND.test(String(d.kind))) return;
+    const key = name + (d ? ' ' + JSON.stringify(d) : '');
+    if (this.seen.has(key) || this.events >= MAX_EVENTS) return;
+    this.seen.add(key);
+    this.send(name, d);
+  }
+
+  private show() {
+    if (this.visibleSince === null) this.visibleSince = this.env!.now();
+  }
+
+  /** The page was hidden: the foreground time so far, to ten seconds. */
+  private hide() {
+    if (this.visibleSince === null) return;
+    this.foreground += Math.max(0, this.env!.now() - this.visibleSince);
+    this.visibleSince = null;
+    const seconds = Math.min(86_400, Math.round(this.foreground / 10_000) * 10);
+    this.send('leave', { seconds });
+  }
+
+  private allowed(): boolean {
+    const env = this.env;
+    if (!env) return false;
+    if (env.doNotTrack.some((v) => v === '1' || v === 'yes')) return false;
+    if (env.globalPrivacyControl === true || env.webdriver === true) return false;
+    try {
+      return env.disabled() === null;
+    } catch {
+      return false;
+    }
+  }
+
+  private send(name: string | undefined, data: Data | undefined) {
+    const env = this.env;
+    if (!env || this.sent >= MAX_REQUESTS || !this.allowed()) return;
+    if (name !== 'leave') {
+      if (this.events >= MAX_EVENTS) return;
+      this.events++;
+    }
+    this.sent++;
+    try {
+      const payload: Record<string, unknown> = {
+        website: USAGE.website,
+        hostname: USAGE.host,
+        url: '/',
+        title: USAGE.title,
+        referrer: originOf(env.referrer),
+        language: LANGUAGE.test(env.language) ? env.language : '',
+        screen: `${Math.round(env.screen.width) || 0}x${Math.round(env.screen.height) || 0}`,
+      };
+      if (name) payload.name = name;
+      if (data) payload.data = data;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.cache) headers['x-umami-cache'] = this.cache;
+      env
+        .fetch(USAGE.endpoint, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ type: 'event', payload }),
+          credentials: 'omit',
+          keepalive: true,
+          mode: 'cors',
+          referrerPolicy: 'no-referrer',
+        })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j: unknown) => {
+          const c = (j as { cache?: unknown } | null)?.cache;
+          if (typeof c === 'string' && c.length <= 4096) this.cache = c;
+        })
+        .catch(() => {});
+    } catch {
+      // Counting never gets in the way.
+    }
+  }
+}
+
+/** The origin of a referrer from another site, or nothing. */
+export function originOf(referrer: string): string {
+  try {
+    const u = new URL(referrer);
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.hostname === USAGE.host) return '';
+    return u.origin;
+  } catch {
+    return '';
+  }
+}
+
+function browserEnv(): UsageEnv | null {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return null;
+  const nav = navigator as Navigator & { globalPrivacyControl?: unknown };
+  return {
+    protocol: location.protocol,
+    hostname: location.hostname,
+    doNotTrack: [nav.doNotTrack, (window as Window & { doNotTrack?: unknown }).doNotTrack],
+    globalPrivacyControl: nav.globalPrivacyControl,
+    webdriver: nav.webdriver,
+    disabled: () => localStorage.getItem('umami.disabled'),
+    language: nav.language ?? '',
+    screen: { width: screen.width, height: screen.height },
+    referrer: document.referrer,
+    hidden: () => document.visibilityState === 'hidden',
+    on: (event, fn) => (event === 'pagehide' ? window : document).addEventListener(event, fn),
+    fetch: (url, init) => fetch(url, init),
+    now: () => performance.now(),
+  };
+}
+
+/** The page's counter: it sends nothing off the published site. */
+export const usage = new Usage(browserEnv());
