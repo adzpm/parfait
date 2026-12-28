@@ -340,9 +340,21 @@ func registerTextArea(r *Registry) {
 				n := width.n
 				out = append(out, op[textarea.Model]{code: "\x00.SetWidth(" + width.code + ")", apply: func(t *textarea.Model) { t.SetWidth(n) }})
 			}
-			if height.ok {
+			switch {
+			case height.ok:
 				n := height.n
-				out = append(out, op[textarea.Model]{code: "\x00.SetHeight(" + height.code + ")", apply: func(t *textarea.Model) { t.SetHeight(n) }})
+				out = append(out, textAreaRefresh, op[textarea.Model]{code: "\x00.SetHeight(" + height.code + ")", apply: func(t *textarea.Model) { t.SetHeight(n) }})
+			case width.ok:
+				// The width alone: SetWidth scrolls nothing, and a focused text
+				// area scrolled to its cursor at its next Update, so what it
+				// showed depended on the messages that came before a frame.
+				// SetHeight at its own height scrolls it now, as a sizing of
+				// both does.
+				out = append(out, textAreaRefresh, op[textarea.Model]{
+					code: "// SetWidth scrolls nothing: SetHeight, at the same height, scrolls to the cursor.\n" +
+						"\x00.SetHeight(\x00.Height())",
+					apply: func(t *textarea.Model) { t.SetHeight(t.Height()) },
+				})
 			}
 			return out
 		},
@@ -368,6 +380,26 @@ func registerTextArea(r *Registry) {
 			spacingProps, borderProps, colorProps, overlayProps),
 		Widget: &Widget{Package: "charm.land/bubbles/v2/textarea", Type: "textarea.Model", Focusable: true, Text: true, impl: w},
 	})
+}
+
+// textAreaRefresh comes before a text area's SetHeight. SetHeight scrolls
+// the text area to its cursor, but Bubbles v2.2.2 clamps that scroll to the
+// lines its viewport held at the last View, not to those of its value at
+// its width now: after a new width or value, the first sizing scrolled too
+// little and the next one, with the same size, as far as it should, so
+// what it showed depended on how many messages (each followed by a sizing)
+// came before a frame, and on their order, which Bubble Tea does not fix.
+// View gives the viewport the text area's lines first. View has a value
+// receiver, and it changes the text area only because its viewport is a
+// pointer in Bubbles v2.2.2 (the field viewport *viewport.Model), which
+// View fills with SetContent: should Bubbles make it a value, the call
+// would silently do nothing, and only TestTextAreaScrollsAlikeInAnyOrder
+// would tell.
+var textAreaRefresh = op[textarea.Model]{
+	code: "// Bubbles v2.2.2's SetHeight scrolls to the cursor within the lines of the\n" +
+		"// last View, not those of the width now: View first. Drop this once fixed.\n" +
+		"_ = \x00.View()",
+	apply: func(t *textarea.Model) { _ = t.View() },
 }
 
 // textareaWidth is the width textarea.New gives a text area.

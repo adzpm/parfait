@@ -237,6 +237,63 @@ func TestOneLeavingBindingAmongThree(t *testing.T) {
 	checkInvariant(t, d, inBothOrders(r)...)
 }
 
+// TestTextAreaScrollsAlikeInAnyOrder: a text area whose cursor is on its
+// last line, made narrower than when it last drew, shows that line from
+// its first frame at the new width on, and a sizing more (every message is
+// followed by one) moves nothing. Bubbles v2.2.2 scrolls it to its cursor
+// in SetHeight within the lines it drew last (see textAreaRefresh): the
+// first sizing scrolled it too little, the next one as far as it should.
+// With a height that hugs, the layout sets its width only, and SetWidth
+// scrolls nothing: the text area, which has the keyboard, scrolled at the
+// first message its Update took. A list's item chosen shows the text
+// area's screen and resets a stopwatch, two bindings whose messages Bubble
+// Tea delivers in any order; showing the screen first, the reset's message
+// sized the text area again (or reached its Update), and the frame
+// depended on the order (from seed 93017 of the sweep, where a form's
+// abort showed a screen and started the form again). The text takes 4
+// lines at 40 columns and 16 at 12: the viewport, drawn at 40, holds those
+// 4 and as many padding lines as the text area is high, so without the
+// View before SetHeight it scrolls at most 4 lines, short of the 13 (fixed
+// height) or 10 (a hugging height, 6) its cursor needs. A text that grows
+// by fewer lines than its height would pass without it.
+func TestTextAreaScrollsAlikeInAnyOrder(t *testing.T) {
+	for _, c := range []struct{ name, height string }{{"fixed height", `{"mode":"fixed","value":3}`}, {"height hugs", `{"mode":"hug"}`}} {
+		t.Run(c.name, func(t *testing.T) {
+			d := mustDoc(t, `{"format":"parfait","version":5,"name":"t","screens":[
+		{"id":"b","name":"B","root":{"id":"br","kind":"container","props":{"width":{"mode":"fill"}},"children":[
+			{"id":"ta","kind":"textarea","props":{"value":"one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty","lineNumbers":false,
+			 "width":{"mode":"fill"},"height":`+c.height+`}}]},
+		 "keys":[{"id":"k1","name":"To A","keys":["f2"],"action":"screen","target":"a"}]},
+		{"id":"a","name":"A","root":{"id":"ar","kind":"container","children":[
+			{"id":"al","kind":"itemlist","props":{"items":[{"title":"apple"},{"title":"pear"}],"height":{"mode":"fixed","value":4}}},
+			{"id":"sw","kind":"stopwatch","props":{"running":false}}]},
+		 "keys":[{"id":"e1","name":"Show","event":{"path":"al","name":"chosen"},"action":"screen","target":"b"},
+		         {"id":"e2","name":"Reset","event":{"path":"al","name":"chosen"},"action":"widget","target":"sw","verb":"reset"}]}]}`)
+			last := func(frame string) bool { return strings.Contains(ansi.Strip(frame), "twenty") }
+			// Made narrower on its screen, then sized again at the same size.
+			twice := run{name: "narrower", start: "b", events: seq(resize(40, 12), resize(12, 12), resize(12, 12))}
+			frames, _ := settle(t, Builtin, d, twice, false)
+			if !last(frames[1]) || frames[2] != frames[1] {
+				t.Errorf("the text area made narrower does not show its cursor's line from its first frame on:\n%s", ansi.Strip(strings.Join(frames, "\n--\n")))
+			}
+			// Made narrower on another screen, and shown by an event whose
+			// other binding's message comes before or after.
+			r := run{name: "chosen", start: "b", events: seq(resize(40, 12), keys("f2"), resize(12, 12), keys("enter"), wait(100))}
+			for _, reverse := range []bool{false, true} {
+				frames, several := settle(t, Builtin, d, r, reverse)
+				if several != 1 || !last(frames[3]) {
+					t.Errorf("reverse %t: %d events ran several bindings; the text area does not show its cursor's line once shown:\n%s", reverse, several, ansi.Strip(strings.Join(frames, "\n--\n")))
+				}
+			}
+			checkOrder(t, Builtin, d, r)
+			if testing.Short() {
+				return
+			}
+			checkInvariant(t, d, append(inBothOrders(r), twice)...)
+		})
+	}
+}
+
 // TestCameToRestFiresTogether: a block's came-to-rest anywhere fires on the
 // same frame as its came-to-rest at home, or away, and their bindings'
 // commands go out in one batch, so for the race check they are one event
