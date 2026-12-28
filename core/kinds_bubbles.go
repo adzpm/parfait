@@ -342,7 +342,7 @@ func registerTextArea(r *Registry) {
 			}
 			if height.ok {
 				n := height.n
-				out = append(out, op[textarea.Model]{code: "\x00.SetHeight(" + height.code + ")", apply: func(t *textarea.Model) { t.SetHeight(n) }})
+				out = append(out, textAreaRefresh, op[textarea.Model]{code: "\x00.SetHeight(" + height.code + ")", apply: func(t *textarea.Model) { t.SetHeight(n) }})
 			}
 			return out
 		},
@@ -368,6 +368,21 @@ func registerTextArea(r *Registry) {
 			spacingProps, borderProps, colorProps, overlayProps),
 		Widget: &Widget{Package: "charm.land/bubbles/v2/textarea", Type: "textarea.Model", Focusable: true, Text: true, impl: w},
 	})
+}
+
+// textAreaRefresh comes before a text area's SetHeight. SetHeight scrolls
+// the text area to its cursor, but Bubbles v2.2.2 clamps that scroll to the
+// lines its viewport held at the last View, not to those of its value at
+// its width now: after a new width or value, the first sizing scrolled too
+// little and the next one, with the same size, as far as it should, so
+// what it showed depended on how many messages (each followed by a sizing)
+// came before a frame, and on their order, which Bubble Tea does not fix.
+// View gives the viewport the text area's lines first.
+var textAreaRefresh = op[textarea.Model]{
+	code: "// Bubbles v2.2.2's SetHeight scrolls to the cursor within the lines of the\n" +
+		"// last View, not those of the width now: View first. Drop this once fixed.\n" +
+		"_ = \x00.View()",
+	apply: func(t *textarea.Model) { _ = t.View() },
 }
 
 // textareaWidth is the width textarea.New gives a text area.
