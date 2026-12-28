@@ -15,8 +15,11 @@
 //
 // checks the parts of the seed sweep (PARFAIT_SWEEP_STATS, see
 // core/seeds_test.go): together they ran the seeds from the first part's
-// first seed on, each once, and over all of them the sessions reached the
-// minimums each seed is held to on average.
+// first seed on, each once (a part's statistics missing fails it), each
+// part reached everything the sweep counts at least once, and over all of
+// them the sessions reached each minimum: the rate a seed is held to on
+// average, and no less than the parts' own minimums added up, those a
+// part leaves to the whole sweep included.
 package main
 
 import (
@@ -257,12 +260,16 @@ func checkTests(listFile, skip string, parts []string) []string {
 	return problems
 }
 
-// sweepPart is what a part of the sweep writes (see core/seeds_test.go).
+// sweepPart is what a part of the sweep writes (see core/seeds_test.go):
+// its seeds, what its sessions reached, the minimum a seed reaches on
+// average over the whole sweep, and the least the part itself reaches
+// (that of a minimum the part leaves to the whole sweep included).
 type sweepPart struct {
 	First   int                `json:"first"`
 	Seeds   int                `json:"seeds"`
 	Counts  map[string]int64   `json:"counts"`
 	PerSeed map[string]float64 `json:"perSeed"`
+	Least   map[string]int64   `json:"least"`
 }
 
 func checkSweep(seeds int, parts []string) []string {
@@ -281,8 +288,23 @@ func checkSweep(seeds int, parts []string) []string {
 		}
 		all = append(all, s)
 	}
+	problems, report := sweepProblems(seeds, all)
+	for _, line := range report {
+		fmt.Println(line)
+	}
+	return problems
+}
+
+// sweepProblems checks the parts of a sweep that ran seeds seeds: they ran
+// them from the first part's first seed on, each once; every part reached
+// each thing the sweep counts at least once, so that a part whose sessions
+// reach nothing fails; and over all of them the sessions reached, for each
+// minimum, its rate over all the seeds and the sum of the least each part
+// reaches, whichever is more: a minimum a part leaves to the whole sweep
+// is not lowered by it. It returns the problems and a line a minimum.
+func sweepProblems(seeds int, all []sweepPart) (problems, report []string) {
+	all = slices.Clone(all)
 	sort.Slice(all, func(i, j int) bool { return all[i].First < all[j].First })
-	var problems []string
 	// The seeds: from the first part's first, one after the other.
 	next, total := all[0].First, 0
 	for _, s := range all {
@@ -292,15 +314,15 @@ func checkSweep(seeds int, parts []string) []string {
 		next = s.First + s.Seeds
 		total += s.Seeds
 	}
-	if total != seeds {
+	switch {
+	case total < seeds:
+		problems = append(problems, fmt.Sprintf("the parts ran %d seeds, not %d: a part's statistics are missing", total, seeds))
+	case total > seeds:
 		problems = append(problems, fmt.Sprintf("the parts ran %d seeds, not %d", total, seeds))
 	}
-	sum := map[string]int64{}
+	// The minimums: every part holds the same ones.
 	minimum := map[string]float64{}
 	for _, s := range all {
-		for k, v := range s.Counts {
-			sum[k] += v
-		}
 		for k, v := range s.PerSeed {
 			if minimum[k] != 0 && minimum[k] != v {
 				problems = append(problems, fmt.Sprintf("the parts hold %s to different minimums", k))
@@ -308,12 +330,32 @@ func checkSweep(seeds int, parts []string) []string {
 			minimum[k] = v
 		}
 	}
+	if len(minimum) == 0 {
+		problems = append(problems, "the parts hold the sweep to no minimum")
+	}
+	sum, least := map[string]int64{}, map[string]int64{}
+	for _, s := range all {
+		for _, k := range slices.Sorted(maps.Keys(minimum)) {
+			if _, ok := s.PerSeed[k]; !ok {
+				problems = append(problems, fmt.Sprintf("the part from seed %d holds %s to no minimum", s.First, k))
+			}
+			n, ok := s.Least[k]
+			if !ok {
+				problems = append(problems, fmt.Sprintf("the part from seed %d gives no least for %s", s.First, k))
+			}
+			least[k] += n
+			sum[k] += s.Counts[k]
+			if s.Counts[k] <= 0 {
+				problems = append(problems, fmt.Sprintf("the part from seed %d reached no %s", s.First, k))
+			}
+		}
+	}
 	for _, k := range slices.Sorted(maps.Keys(minimum)) {
-		want := int64(math.Ceil(minimum[k] * float64(total)))
-		fmt.Printf("%-40s %8d over %d seeds (at least %d)\n", k, sum[k], total, want)
+		want := max(int64(math.Ceil(minimum[k]*float64(total))), least[k])
+		report = append(report, fmt.Sprintf("%-44s %8d over %d seeds (at least %d)", k, sum[k], total, want))
 		if sum[k] < want {
 			problems = append(problems, fmt.Sprintf("over %d seeds %s is %d, under the %d it must reach", total, k, sum[k], want))
 		}
 	}
-	return problems
+	return problems, report
 }

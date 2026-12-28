@@ -24,6 +24,38 @@ var (
 		"f", "b", "u", "d", "shift+down", "ctrl+left", "ctrl+right", "ctrl+c", "esc", "enter", "tab", "shift+tab"}
 )
 
+// sweepWholeRun are the minimums of TestInvariantSeeds a part of CI's
+// sweep leaves to the whole run: cmd/shardcheck sweep holds the run to the
+// parts' minimums added up (16 parts of 9 forms completed: 144 over 240
+// seeds), and fails a part that reaches none of one. A part of 15 seeds
+// falls short of them by chance too often. Measured on 5280 seeds, parts
+// of 15 resampled from each seed's counts: a run of 16 parts failed on
+// forms completed once in 48 runs, on messages of a later binding
+// delivered first once in 90, on forms aborted once in 115, on form checks
+// failed once in 1700 and on several bindings played last binding first
+// once in 2000; on any minimum once in 24 runs, and once in 2600 with
+// these left to the whole run, whose totals fall short less than once in
+// 10^12 runs.
+var sweepWholeRun = map[string]bool{
+	"forms completed": true,
+	"messages of a later binding delivered first": true,
+	"forms aborted":      true,
+	"form checks failed": true,
+	"several bindings played last binding first": true,
+}
+
+// TestSweepWholeRunAreCounted checks that the minimums a part leaves to
+// the whole run are things the sweep counts: a name that is not would
+// leave nothing to it.
+func TestSweepWholeRunAreCounted(t *testing.T) {
+	counts := sweepCounts(&replyStats{}, &formStats{}, &motionStats{})
+	for name := range sweepWholeRun {
+		if _, ok := counts[name]; !ok {
+			t.Errorf("sweepWholeRun names %q, which the sweep does not count", name)
+		}
+	}
+}
+
 // TestInvariantSeeds sweeps seeds of the random generator: each makes a
 // document of 8 screens and a 40-event session per screen, sprinkled with
 // hostile pastes, extra keys and tiny terminals, and holds the export to
@@ -112,14 +144,22 @@ func TestInvariantSeeds(t *testing.T) {
 			{"springs came to rest inside a long wait", 10, 0}, // 20, 25
 		}
 
+		// PARFAIT_SWEEP_STATS=<file> writes the seeds and the counts, for CI to
+		// add up the parts of the sweep (cmd/shardcheck sweep), with the
+		// least each part reaches and each seed's counts, from which the
+		// chance of a part or a run falling short of a minimum can be
+		// measured. A part that writes them leaves the minimums of
+		// sweepWholeRun to the whole sweep.
+		path := os.Getenv("PARFAIT_SWEEP_STATS")
 		part := struct {
 			First   int                         `json:"first"`
 			Seeds   int                         `json:"seeds"`
 			Counts  map[string]int64            `json:"counts"`
 			PerSeed map[string]float64          `json:"perSeed"`
+			Least   map[string]int64            `json:"least"`
 			BySeed  map[string]map[string]int64 `json:"bySeed"`
-		}{base, seeds, map[string]int64{}, map[string]float64{}, bySeed}
-		var short []string
+		}{base, seeds, map[string]int64{}, map[string]float64{}, map[string]int64{}, bySeed}
+		var short, left []string
 		for _, x := range reached {
 			count, ok := counts[x.what]
 			if !ok {
@@ -131,21 +171,26 @@ func TestInvariantSeeds(t *testing.T) {
 			}
 			// The rarest (less than one a seed) mean something over a
 			// part of the sweep (15 seeds), not over a handful.
+			least := int64(math.Ceil(x.perSeed * float64(seeds)))
 			if x.perSeed < 1 && seeds < 15 {
-				continue
+				least = 0
 			}
-			if least := int64(math.Ceil(x.perSeed * float64(seeds))); count < least {
+			part.Least[x.what] = least
+			switch {
+			case count >= least:
+			case path != "" && sweepWholeRun[x.what]:
+				left = append(left, fmt.Sprintf("%s %d (at least %d a part)", x.what, count, least))
+			default:
 				short = append(short, fmt.Sprintf("%s %d (at least %d)", x.what, count, least))
 			}
+		}
+		if len(left) > 0 {
+			t.Logf("short in this part, left to the whole sweep (cmd/shardcheck sweep): %s", strings.Join(left, ", "))
 		}
 		if len(short) > 0 {
 			t.Errorf("over %d seeds the sessions no longer reach what they test: %s", seeds, strings.Join(short, ", "))
 		}
-		// PARFAIT_SWEEP_STATS=<file> writes the seeds and the counts, for CI to
-		// add up the parts of the sweep (cmd/shardcheck sweep), and each
-		// seed's counts, from which the chance of a part or a run falling
-		// short of a minimum can be measured.
-		if path := os.Getenv("PARFAIT_SWEEP_STATS"); path != "" {
+		if path != "" {
 			data, err := json.Marshal(part)
 			if err == nil {
 				err = os.WriteFile(path, data, 0o644)
