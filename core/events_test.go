@@ -250,13 +250,18 @@ func TestOneLeavingBindingAmongThree(t *testing.T) {
 // Tea delivers in any order; showing the screen first, the reset's message
 // sized the text area again (or reached its Update), and the frame
 // depended on the order (from seed 93017 of the sweep, where a form's
-// abort showed a screen and started the form again).
+// abort showed a screen and started the form again). The text takes 4
+// lines at 40 columns and 16 at 12: the viewport, drawn at 40, holds those
+// 4 and as many padding lines as the text area is high, so without the
+// View before SetHeight it scrolls at most 4 lines, short of the 13 (fixed
+// height) or 10 (a hugging height, 6) its cursor needs. A text that grows
+// by fewer lines than its height would pass without it.
 func TestTextAreaScrollsAlikeInAnyOrder(t *testing.T) {
 	for _, c := range []struct{ name, height string }{{"fixed height", `{"mode":"fixed","value":3}`}, {"height hugs", `{"mode":"hug"}`}} {
 		t.Run(c.name, func(t *testing.T) {
 			d := mustDoc(t, `{"format":"parfait","version":5,"name":"t","screens":[
 		{"id":"b","name":"B","root":{"id":"br","kind":"container","props":{"width":{"mode":"fill"}},"children":[
-			{"id":"ta","kind":"textarea","props":{"value":"one two three four five six seven eight nine ten eleven twelve","lineNumbers":false,
+			{"id":"ta","kind":"textarea","props":{"value":"one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty","lineNumbers":false,
 			 "width":{"mode":"fill"},"height":`+c.height+`}}]},
 		 "keys":[{"id":"k1","name":"To A","keys":["f2"],"action":"screen","target":"a"}]},
 		{"id":"a","name":"A","root":{"id":"ar","kind":"container","children":[
@@ -264,7 +269,7 @@ func TestTextAreaScrollsAlikeInAnyOrder(t *testing.T) {
 			{"id":"sw","kind":"stopwatch","props":{"running":false}}]},
 		 "keys":[{"id":"e1","name":"Show","event":{"path":"al","name":"chosen"},"action":"screen","target":"b"},
 		         {"id":"e2","name":"Reset","event":{"path":"al","name":"chosen"},"action":"widget","target":"sw","verb":"reset"}]}]}`)
-			last := func(frame string) bool { return strings.Contains(ansi.Strip(frame), "twelve") }
+			last := func(frame string) bool { return strings.Contains(ansi.Strip(frame), "twenty") }
 			// Made narrower on its screen, then sized again at the same size.
 			twice := run{name: "narrower", start: "b", events: seq(resize(40, 12), resize(12, 12), resize(12, 12))}
 			frames, _ := settle(t, Builtin, d, twice, false)
