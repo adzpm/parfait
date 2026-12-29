@@ -8,6 +8,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/adzpm/parfait/core/doc"
@@ -21,6 +23,38 @@ var (
 	sweepKeys = []string{"👍", "日", "é", "ctrl+u", "ctrl+d", "ctrl+h", "ctrl+n", "ctrl+p", "alt+f", "alt+d", "ctrl+v", "j", "k", "g", "G",
 		"f", "b", "u", "d", "shift+down", "ctrl+left", "ctrl+right", "ctrl+c", "esc", "enter", "tab", "shift+tab"}
 )
+
+// sweepWholeRun are the minimums of TestInvariantSeeds a part of CI's
+// sweep leaves to the whole run: cmd/shardcheck sweep holds the run to the
+// parts' minimums added up (16 parts of 9 forms completed: 144 over 240
+// seeds), and fails a part that reaches none of one. A part of 15 seeds
+// falls short of them by chance too often. Measured on the 9600 seeds of
+// two CI runs of 4800, parts of 15 resampled from each seed's counts: a
+// run of 16 parts failed on forms completed once in 42 runs, on messages
+// of a later binding delivered first once in 87, on forms aborted once in
+// 117, on form checks failed once in 1800 and on several bindings played
+// last binding first once in 2100; on any minimum once in 22 runs, and
+// less than once in a thousand with these left to the whole run, whose
+// totals fall short less than once in 10^11 runs.
+var sweepWholeRun = map[string]bool{
+	"forms completed": true,
+	"messages of a later binding delivered first": true,
+	"forms aborted":      true,
+	"form checks failed": true,
+	"several bindings played last binding first": true,
+}
+
+// TestSweepWholeRunAreCounted checks that the minimums a part leaves to
+// the whole run are things the sweep counts: a name that is not would
+// leave nothing to it.
+func TestSweepWholeRunAreCounted(t *testing.T) {
+	counts := sweepCounts(&replyStats{}, &formStats{}, &motionStats{})
+	for name := range sweepWholeRun {
+		if _, ok := counts[name]; !ok {
+			t.Errorf("sweepWholeRun names %q, which the sweep does not count", name)
+		}
+	}
+}
 
 // TestInvariantSeeds sweeps seeds of the random generator: each makes a
 // document of 8 screens and a 40-event session per screen, sprinkled with
@@ -55,6 +89,9 @@ func TestInvariantSeeds(t *testing.T) {
 	// And springs: started, given another target in flight, come to rest,
 	// their "came to rest" events fired, and frames delivered.
 	var moves motionStats
+	// What each seed reached, by seed (see PARFAIT_SWEEP_STATS below).
+	var mu sync.Mutex
+	bySeed := map[string]map[string]int64{}
 	t.Cleanup(func() {
 		f, st, re, rs, ev := moves.frames.Load(), moves.started.Load(), moves.retargeted.Load(), moves.rested.Load(), moves.events.Load()
 		t.Logf("springs: %d held commands delivered, %d started, %d retargeted in flight, %d came to rest, %d came-to-rest events fired", f, st, re, rs, ev)
@@ -68,72 +105,89 @@ func TestInvariantSeeds(t *testing.T) {
 		t.Logf("replies: %d, held past an input: %d", r, h)
 		c, a, e, v := forms.completed.Load(), forms.aborted.Load(), forms.errors.Load(), forms.visits.Load()
 		t.Logf("forms: %d completed, %d aborted, %d checks failed, %d fields focused", c, a, e, v)
+		counts := sweepCounts(&stats, &forms, &moves)
 		// What each seed reaches on average, at least: about half of the
 		// lowest rate among the parts of a CI run (run 49708984592, twelve
 		// parts of 20; in comments, the lowest and the mean a seed), so
 		// that a sweep reaching much less fails.
 		reached := []struct {
 			what    string
-			count   int64
 			perSeed float64 // in a part, and over all parts unless total
 			total   float64 // a seed over all parts, for the rarest
 		}{
-			{"held commands delivered", f, 1200, 0},         // 2436, 3125
-			{"springs started", st, 95, 0},                  // 191, 209
-			{"springs retargeted in flight", re, 16, 0},     // 36, 42
-			{"springs came to rest", rs, 22, 0},             // 50, 59
-			{"came-to-rest events fired", ev, 20, 0},        // 42, 52
-			{"events that ran several bindings", sv, 11, 0}, // 22, 30
+			{"held commands delivered", 1200, 0},        // 2436, 3125
+			{"springs started", 95, 0},                  // 191, 209
+			{"springs retargeted in flight", 16, 0},     // 36, 42
+			{"springs came to rest", 22, 0},             // 50, 59
+			{"came-to-rest events fired", 20, 0},        // 42, 52
+			{"events that ran several bindings", 11, 0}, // 22, 30
 			// The run played again with an event's bindings' messages last
 			// binding first (one a seed): the events that ran several, and
 			// the messages that went before one of an earlier binding
 			// (runs 49734136252 and 49736417743, 32 parts: lowest 1.93
 			// and 0.73 a seed, mean 4.0 and 2.2).
-			{"several bindings played last binding first", rv, 1, 0},
-			{"messages of a later binding delivered first", ro, 0.35, 0},
-			{"replies", r, 16, 0},                    // 37, 48
-			{"replies held past an input", h, 12, 0}, // 27, 36
-			{"forms completed", c, 0.6, 0},           // 1.25, 4.9
-			{"forms aborted", a, 1.1, 0},             // 2.5, 3.1
-			{"form checks failed", e, 1, 0},          // 2.0, 2.7
-			{"form fields focused", v, 7, 0},         // 15, 20
-			{"timers timed out", to, 33, 0},          // 70, 79
+			{"several bindings played last binding first", 1, 0},
+			{"messages of a later binding delivered first", 0.35, 0},
+			{"replies", 16, 0},                    // 37, 48
+			{"replies held past an input", 12, 0}, // 27, 36
+			{"forms completed", 0.6, 0},           // 1.25, 4.9
+			{"forms aborted", 1.1, 0},             // 2.5, 3.1
+			{"form checks failed", 1, 0},          // 2.0, 2.7
+			{"form fields focused", 7, 0},         // 15, 20
+			{"timers timed out", 33, 0},           // 70, 79
 			// The rarest: every part reaches it at least once, all parts
 			// together about half of what they reach (about one a seed).
-			{"slowest springs came to rest", sl, 0.05, 0.5},
+			{"slowest springs came to rest", 0.05, 0.5},
 			// What happens inside the rare long waits only: a part without
 			// them reaches none.
-			{"timers timed out inside a long wait", wt, 16, 0},     // 33, 40
-			{"springs came to rest inside a long wait", wr, 10, 0}, // 20, 25
+			{"timers timed out inside a long wait", 16, 0},     // 33, 40
+			{"springs came to rest inside a long wait", 10, 0}, // 20, 25
 		}
 
+		// PARFAIT_SWEEP_STATS=<file> writes the seeds and the counts, for CI to
+		// add up the parts of the sweep (cmd/shardcheck sweep), with each
+		// seed's counts, from which the chance of a part or a run falling
+		// short of a minimum can be measured. A part that writes them leaves
+		// the minimums of sweepWholeRun to the whole sweep.
+		path := os.Getenv("PARFAIT_SWEEP_STATS")
 		part := struct {
-			First   int                `json:"first"`
-			Seeds   int                `json:"seeds"`
-			Counts  map[string]int64   `json:"counts"`
-			PerSeed map[string]float64 `json:"perSeed"`
-		}{base, seeds, map[string]int64{}, map[string]float64{}}
-		var short []string
+			First   int                         `json:"first"`
+			Seeds   int                         `json:"seeds"`
+			Counts  map[string]int64            `json:"counts"`
+			PerSeed map[string]float64          `json:"perSeed"`
+			BySeed  map[string]map[string]int64 `json:"bySeed"`
+		}{base, seeds, map[string]int64{}, map[string]float64{}, bySeed}
+		var short, left []string
 		for _, x := range reached {
-			part.Counts[x.what], part.PerSeed[x.what] = x.count, x.perSeed
+			count, ok := counts[x.what]
+			if !ok {
+				t.Fatalf("no count for the minimum %q", x.what)
+			}
+			part.Counts[x.what], part.PerSeed[x.what] = count, x.perSeed
 			if x.total > 0 {
 				part.PerSeed[x.what] = x.total
 			}
 			// The rarest (less than one a seed) mean something over a
 			// part of the sweep (15 seeds), not over a handful.
+			least := int64(math.Ceil(x.perSeed * float64(seeds)))
 			if x.perSeed < 1 && seeds < 15 {
-				continue
+				least = 0
 			}
-			if least := int64(math.Ceil(x.perSeed * float64(seeds))); x.count < least {
-				short = append(short, fmt.Sprintf("%s %d (at least %d)", x.what, x.count, least))
+			switch {
+			case count >= least:
+			case path != "" && sweepWholeRun[x.what]:
+				left = append(left, fmt.Sprintf("%s %d (at least %d a part)", x.what, count, least))
+			default:
+				short = append(short, fmt.Sprintf("%s %d (at least %d)", x.what, count, least))
 			}
+		}
+		if len(left) > 0 {
+			t.Logf("short in this part, left to the whole sweep (cmd/shardcheck sweep): %s", strings.Join(left, ", "))
 		}
 		if len(short) > 0 {
 			t.Errorf("over %d seeds the sessions no longer reach what they test: %s", seeds, strings.Join(short, ", "))
 		}
-		// PARFAIT_SWEEP_STATS=<file> writes the seeds and the counts, for CI to
-		// add up the parts of the sweep (cmd/shardcheck sweep).
-		if path := os.Getenv("PARFAIT_SWEEP_STATS"); path != "" {
+		if path != "" {
 			data, err := json.Marshal(part)
 			if err == nil {
 				err = os.WriteFile(path, data, 0o644)
@@ -147,6 +201,18 @@ func TestInvariantSeeds(t *testing.T) {
 		seed := uint64(base + i)
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			t.Parallel()
+			// The seed's own counts, added to the sweep's when it ends.
+			var seedStats replyStats
+			var seedForms formStats
+			var seedMoves motionStats
+			defer func() {
+				mu.Lock()
+				defer mu.Unlock()
+				bySeed[fmt.Sprint(seed)] = sweepCounts(&seedStats, &seedForms, &seedMoves)
+				stats.add(&seedStats)
+				forms.add(&seedForms)
+				moves.add(&seedMoves)
+			}()
 			g := &randomDoc{r: rand.New(rand.NewPCG(seed, seed*7+1)), mr: rand.New(rand.NewPCG(seed, seed*13+5)), reg: Builtin}
 			d := g.doc(8)
 			withFilteredLists(g, d)
@@ -194,7 +260,7 @@ func TestInvariantSeeds(t *testing.T) {
 				}
 				// Replies arrive up to three inputs late, as they can in Bubble
 				// Tea, where commands run in goroutines.
-				sr := run{name: s.Name + " sweep", start: s.ID, events: evs, hold: holdSome(seed*131 + uint64(len(runs))), stats: &stats, forms: &forms, motion: &moves, nodraw: drawSome(seed*17 + uint64(len(runs))), longWaits: long}
+				sr := run{name: s.Name + " sweep", start: s.ID, events: evs, hold: holdSome(seed*131 + uint64(len(runs))), stats: &seedStats, forms: &seedForms, motion: &seedMoves, nodraw: drawSome(seed*17 + uint64(len(runs))), longWaits: long}
 				runs = append(runs, sr)
 				// On the first screen where an event has two bindings whose
 				// messages answer at once, the run plays again in order and
@@ -204,7 +270,7 @@ func TestInvariantSeeds(t *testing.T) {
 				if !paired && bindingsAnswerTogether(s) {
 					paired = true
 					both := inBothOrders(sr)
-					both[1].several, both[1].reordered = &moves.reversed, &moves.reordered
+					both[1].several, both[1].reordered = &seedMoves.reversed, &seedMoves.reordered
 					runs = append(runs, both...)
 				}
 			}
@@ -401,6 +467,57 @@ func withMotion(g *randomDoc, d *doc.Document) {
 }
 
 func intRef(n int) *int { return &n }
+
+// sweepCounts is what a sweep's sessions reached, by the names of its
+// minimums (see TestInvariantSeeds).
+func sweepCounts(st *replyStats, fo *formStats, mv *motionStats) map[string]int64 {
+	return map[string]int64{
+		"held commands delivered":                     mv.frames.Load(),
+		"springs started":                             mv.started.Load(),
+		"springs retargeted in flight":                mv.retargeted.Load(),
+		"springs came to rest":                        mv.rested.Load(),
+		"came-to-rest events fired":                   mv.events.Load(),
+		"events that ran several bindings":            mv.several.Load(),
+		"several bindings played last binding first":  mv.reversed.Load(),
+		"messages of a later binding delivered first": mv.reordered.Load(),
+		"replies":                                 st.replies.Load(),
+		"replies held past an input":              st.held.Load(),
+		"forms completed":                         fo.completed.Load(),
+		"forms aborted":                           fo.aborted.Load(),
+		"form checks failed":                      fo.errors.Load(),
+		"form fields focused":                     fo.visits.Load(),
+		"timers timed out":                        mv.timeouts.Load(),
+		"slowest springs came to rest":            mv.slowRested.Load(),
+		"timers timed out inside a long wait":     mv.waitTimeouts.Load(),
+		"springs came to rest inside a long wait": mv.waitRests.Load(),
+	}
+}
+
+// add adds what o counted to s.
+func (s *replyStats) add(o *replyStats) {
+	s.replies.Add(o.replies.Load())
+	s.held.Add(o.held.Load())
+}
+
+// add adds what o counted to s.
+func (s *formStats) add(o *formStats) {
+	s.completed.Add(o.completed.Load())
+	s.aborted.Add(o.aborted.Load())
+	s.errors.Add(o.errors.Load())
+	s.visits.Add(o.visits.Load())
+}
+
+// add adds what o counted to s.
+func (s *motionStats) add(o *motionStats) {
+	for _, p := range [][2]*atomic.Int64{
+		{&s.frames, &o.frames}, {&s.started, &o.started}, {&s.retargeted, &o.retargeted}, {&s.rested, &o.rested}, {&s.events, &o.events},
+		{&s.slowStarted, &o.slowStarted}, {&s.slowRested, &o.slowRested}, {&s.timeouts, &o.timeouts},
+		{&s.waitTimeouts, &o.waitTimeouts}, {&s.waitRests, &o.waitRests},
+		{&s.several, &o.several}, {&s.reversed, &o.reversed}, {&s.reordered, &o.reordered},
+	} {
+		p[0].Add(p[1].Load())
+	}
+}
 
 // withSeveralBindings gives about one event binding in three one or two
 // more bindings on the same event, with other actions: an event's bindings
